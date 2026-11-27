@@ -2,6 +2,36 @@
 Copyright 2016 Fabian Schlenz  
 Licensed under GPLv3
 
+## Fork Changes (Offline & Selective Export)
+
+This fork extends the original `telegram_backup` to allow exporting existing local SQLite backups when the Telegram account is deleted, banned, or cannot log in:
+
+* **Offline Export & Stats (No Login Required)**:
+  * `--export html`, `--export csv`, `--export csv_links`, and `--stats` run offline without connecting to Telegram servers (explicitly via `--offline` or automatically when exporting without `--login`, with automatic fallback if Telegram API authentication fails).
+  * Automatically detects the account owner's user ID and profile from the local SQLite database (`messages` and `users` tables), with an optional `--user-id <id>` override.
+* **Direct Database File Support (`--db`)**:
+  * Added `--db <path>` to export directly from any `.sqlite` file without requiring the default `~/.telegram_backup/<phone>/database.sqlite` directory structure.
+  * Account directory discovery also recognizes folders containing `database.sqlite` regardless of folder name.
+* **Selective Dialog / Chat Filtering (`--dialog`)**:
+  * Added `--dialog <target>` (aliases: `--user`, `--filter-user`) to export only a specific dialog, user, or chat by numeric ID, `@username` / `username`, phone number, or exact name.
+  * Note for Windows PowerShell: wrap `@username` in quotes (`--dialog "@username"`) or omit `@` (`--dialog username`), as PowerShell treats unquoted `@name` as splatting.
+* **Modern Build Compatibility**:
+  * Updated `build.gradle` to build with Gradle 8 / Kotlin 2.1 / Java 17+.
+  * Replaced the removed `fuel` HTTP library with standard `java.net.URL` in `DownloadManager`.
+
+### Fork Usage Examples
+```bash
+# Export full history from a local database file without login
+java -jar telegram_backup.jar --db database.sqlite --export html
+
+# Export only a specific dialog by username or ID
+java -jar telegram_backup.jar --db database.sqlite --dialog username --export html
+java -jar telegram_backup.jar --db database.sqlite --dialog 12345678 --export csv
+
+# Override detected account owner ID
+java -jar telegram_backup.jar --db database.sqlite --user-id 987654321 --export html
+```
+
 ## State of this project
 The tool is working, but not really as intended: Media files in most cases can't be downloaded, message downloads are hit with 30 second delays after every 200 messages. Some users reported getting banned by Telegram without reason after using this tool (with many users not getting banned at the same time, so this could theoretically just be a coincidence).
 

@@ -64,7 +64,7 @@ object Utils {
 		val files = folder.listFiles()
 		if (files != null)
 			for (f in files) {
-				if (f.isDirectory() && f.getName().startsWith("+")) {
+				if (f.isDirectory() && (f.getName().startsWith("+") || File(f, Config.FILE_NAME_DB).exists())) {
 					accounts.add(f.getName())
 				}
 			}

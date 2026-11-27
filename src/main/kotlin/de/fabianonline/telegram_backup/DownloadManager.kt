@@ -37,9 +37,6 @@ import org.slf4j.LoggerFactory
 import org.slf4j.Logger
 import com.google.gson.Gson
 import com.github.salomonbrys.kotson.*
-import com.github.kittinunf.fuel.Fuel
-import com.github.kittinunf.result.Result
-import com.github.kittinunf.result.getAs
 
 import java.io.IOException
 import java.io.File
@@ -479,12 +476,21 @@ class DownloadManager(val client: TelegramClient, val prog: DownloadProgressInte
 		fun downloadExternalFile(target: String, url: String, prog: DownloadProgressInterface?): Boolean {
 			if (prog != null) prog.onMediaFileDownloadStarted()
 			var success = true
-			Fuel.download(url).destination { _, _ ->
-				File(target)
-			}.progress { _, _ ->
-				if (prog != null) prog.onMediaFileDownloadStep()
-			}.response { _, _, result ->
-				success = (result is Result.Success)
+			try {
+				val conn = java.net.URL(url).openConnection()
+				conn.getInputStream().use { input ->
+					File(target).outputStream().use { output ->
+						val buffer = ByteArray(8192)
+						var read = input.read(buffer)
+						while (read != -1) {
+							output.write(buffer, 0, read)
+							prog?.onMediaFileDownloadStep()
+							read = input.read(buffer)
+						}
+					}
+				}
+			} catch (e: Exception) {
+				success = false
 			}
 			if (prog != null) prog.onMediaFileDownloadFinished()
 			return success

@@ -48,7 +48,7 @@ import com.github.salomonbrys.kotson.*
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 
-class CSVExporter(val db: Database, val file_base: String, val settings: Settings) {
+class CSVExporter(val db: Database, val file_base: String, val settings: Settings, val filterId: Int? = null) {
 	val logger = LoggerFactory.getLogger(CSVExporter::class.java)
 	val mustache = DefaultMustacheFactory().compile("templates/csv/messages.csv")
 	val dialogs = db.getListOfDialogsForExport()
@@ -71,7 +71,8 @@ class CSVExporter(val db: Database, val file_base: String, val settings: Setting
 
 				val start = day.toEpochSecond(timezone.rules.getOffset(day))
 				val end = start + 24 * 60 * 60
-				val filename = base + "messages.${day.format(DateTimeFormatter.ISO_LOCAL_DATE)}.csv"
+				val suffix = if (filterId != null) ".${filterId}" else ""
+				val filename = base + "messages.${day.format(DateTimeFormatter.ISO_LOCAL_DATE)}${suffix}.csv"
 				if (!File(file_base + filename).exists()) {
 					logger.debug("Range: {} to {}", start, end)
 					println("Processing messages for ${day}...")
@@ -80,13 +81,14 @@ class CSVExporter(val db: Database, val file_base: String, val settings: Setting
 			}
 		} else {
 			println("Processing all messages...")
-			exportToFile(0, Long.MAX_VALUE, base + "messages.all.csv")
+			val suffix = if (filterId != null) ".${filterId}" else ""
+			exportToFile(0, Long.MAX_VALUE, base + "messages.all${suffix}.csv")
 		}
 	}
 
 	fun exportToFile(start: Long, end: Long, filename: String) {
 		val list = mutableListOf<Map<String, String?>>()
-		db.getMessagesForCSVExport(start, end) {data: HashMap<String, Any> ->
+		db.getMessagesForCSVExport(start, end, filterId) {data: HashMap<String, Any> ->
 			val scope = HashMap<String, String?>()
 			val timestamp = data["time"] as Time
 			scope.put("time", datetime_format.format(timestamp))

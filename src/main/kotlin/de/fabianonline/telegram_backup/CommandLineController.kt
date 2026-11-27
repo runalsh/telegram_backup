@@ -39,7 +39,7 @@ class CommandLineController(val options: CommandLineOptions) {
 		val file_base: String
 		val phone_number: String
 		val handler: TelegramUpdateHandler
-		var client: TelegramClient
+		var client: TelegramClient? = null
 		val user_manager: UserManager
 		val settings: Settings
 		val database: Database
@@ -75,6 +75,18 @@ class CommandLineController(val options: CommandLineOptions) {
 			cmd_login(app, target_dir, options.get("account"))
 		}
 
+		val dbOption = options.get("db")
+		if (dbOption != null) {
+			val dbFile = File(dbOption).absoluteFile
+			if (!dbFile.exists()) {
+				show_error("Database file not found: ${dbFile.absolutePath}")
+			}
+			val parentDir = dbFile.parentFile?.absolutePath ?: "."
+			val dirBase = if (parentDir.endsWith(File.separatorChar)) parentDir else parentDir + File.separatorChar
+			runOffline(dirBase, "", dbFile.absolutePath)
+			System.exit(0)
+		}
+
 		logger.trace("Checking accounts")
 		phone_number = try { selectAccount(target_dir, options.get("account"))
 		} catch(e: AccountNotFoundException) {
@@ -90,16 +102,43 @@ class CommandLineController(val options: CommandLineOptions) {
 		// So we can create some objects:
 		file_base = build_file_base(target_dir, phone_number)
 
+		val isOffline = options.isSet("offline") || (!options.isSet("login") && (options.get("export") != null || options.isSet("stats")))
+		if (isOffline) {
+			runOffline(file_base, phone_number)
+			System.exit(0)
+		}
+
 		logger.info("Initializing ApiStorage")
 		storage = ApiStorage(file_base)
 		
 		logger.info("Creating Client")
-		client = Kotlogram.getDefaultClient(app, storage, Kotlogram.PROD_DC4, null)
+		val clientInstance: TelegramClient
+		try {
+			clientInstance = Kotlogram.getDefaultClient(app, storage, Kotlogram.PROD_DC4, null)
+			client = clientInstance
+		} catch (e: Exception) {
+			if (options.get("export") != null || options.isSet("stats")) {
+				println("Could not connect to Telegram servers (${e.message}). Falling back to offline mode...")
+				runOffline(file_base, phone_number)
+				System.exit(0)
+			}
+			throw e
+		}
 		
 		// From now on we have a new catch-all-block that will terminate it's TelegramClient when an exception happens.
 		try {
 			logger.info("Initializing UserManager")
-			user_manager = UserManager(client)
+			user_manager = try {
+				UserManager(clientInstance)
+			} catch (e: Exception) {
+				if (options.get("export") != null || options.isSet("stats")) {
+					println("Could not connect to Telegram account (${e.message}). Falling back to offline mode...")
+					clientInstance.close()
+					runOffline(file_base, phone_number)
+					System.exit(0)
+				}
+				throw e
+			}
 		
 			// TODO
 			/*if (!options.cmd_login && !user.loggedIn) {
@@ -130,12 +169,14 @@ class CommandLineController(val options: CommandLineOptions) {
 				System.exit(0)
 			}
 			
-			val export = options.get("export")?.toLowerCase()
+			val filterId = resolveFilterId(database)
+
+			val export = options.get("export")?.lowercase()
 			logger.debug("options.export: {}", export)
 			when(export) {
-				"html" -> { HTMLExporter(database, user_manager, settings=settings, file_base=file_base).export() ; System.exit(0) }
-				"csv" -> { CSVExporter(database, file_base, settings).export(); System.exit(0) }
-				"csv_links" -> { CSVLinkExporter(database, file_base, settings).export() ; System.exit(0) }
+				"html" -> { HTMLExporter(database, user_manager, settings=settings, file_base=file_base, filterId=filterId).export() ; System.exit(0) }
+				"csv" -> { CSVExporter(database, file_base, settings, filterId=filterId).export(); System.exit(0) }
+				"csv_links" -> { CSVLinkExporter(database, file_base, settings, filterId=filterId).export() ; System.exit(0) }
 				null -> { /* No export whished -> do nothing. */ }
 				else -> show_error("Unknown export format '${export}'.")
 			}
@@ -143,7 +184,7 @@ class CommandLineController(val options: CommandLineOptions) {
 			println("You are logged in as ${user_manager.toString().anonymize()}")
 
 			logger.info("Initializing Download Manager")
-			val d = DownloadManager(client, CommandLineDownloadProgress(), database, user_manager, settings, file_base)
+			val d = DownloadManager(clientInstance, CommandLineDownloadProgress(), database, user_manager, settings, file_base)
 			
 			if (options.isSet("list_channels")) {
 				val chats = d.getChats()
@@ -193,7 +234,7 @@ class CommandLineController(val options: CommandLineOptions) {
 			logger.error("Exception caught!", e)
 			System.exit(1)
 		} finally {
-			client.close()
+			client?.close()
 			println()
 			println("----- EXIT -----")
 			System.exit(0)
@@ -267,6 +308,60 @@ class CommandLineController(val options: CommandLineOptions) {
 		throw RuntimeException("Code never reaches this. This exists just to keep the Kotlin compiler happy.")
 	}
 
+	private fun runOffline(file_base: String, phone_number: String, db_file: String? = null) {
+		println("Running in offline mode (no Telegram connection).")
+		val database = Database(file_base, db_file = db_file)
+		Runtime.getRuntime().addShutdownHook(Thread() {
+			database.close()
+		})
+
+		val explicitUserId = options.get("user-id")?.toIntOrNull() ?: options.get("user_id")?.toIntOrNull()
+		val user_manager = database.detectOwnerUser(phone_number, explicitUserId)
+		if (user_manager.id == 0) {
+			println("Warning: Could not determine owner user ID automatically. Use '--user-id <id>' if 'from_me' statistics are incorrect.")
+		} else {
+			println("Detected account owner: ${user_manager.toString().anonymize()} (ID: ${user_manager.id})")
+		}
+
+		val settings = Settings(file_base, database, options)
+
+		if (options.isSet("stats")) {
+			cmd_stats(file_base, database)
+			System.exit(0)
+		} else if (options.isSet("settings")) {
+			settings.print()
+			System.exit(0)
+		}
+
+		val filterId = resolveFilterId(database)
+
+		val export = options.get("export")?.lowercase()
+		logger.debug("options.export: {}", export)
+		when(export) {
+			"html" -> { HTMLExporter(database, user_manager, settings=settings, file_base=file_base, filterId=filterId).export() ; System.exit(0) }
+			"csv" -> { CSVExporter(database, file_base, settings, filterId=filterId).export(); System.exit(0) }
+			"csv_links" -> { CSVLinkExporter(database, file_base, settings, filterId=filterId).export() ; System.exit(0) }
+			null -> {
+				println("Offline mode active. Specify '--export html', '--export csv', or '--stats'.")
+				System.exit(0)
+			}
+			else -> show_error("Unknown export format '${export}'.")
+		}
+	}
+
+	private fun resolveFilterId(database: Database): Int? {
+		val dialogParam = options.get("dialog") ?: options.get("filter-user") ?: options.get("user") ?: return null
+		if (dialogParam == "true") {
+			show_error("Option '--dialog' requires a value (in PowerShell, omit '@' or quote it: \"@username\").")
+		}
+		val resolved = database.resolveDialogTarget(dialogParam)
+		if (resolved == null) {
+			show_error("Could not find dialog, user or chat matching '$dialogParam'.")
+		}
+		println("Filtering export for dialog/chat: $dialogParam (ID: $resolved)")
+		return resolved
+	}
+
 	private fun show_help() {
 		println("Valid options are:")
 		println(" --help                Shows this help.")
@@ -278,14 +373,18 @@ class CommandLineController(val options: CommandLineOptions) {
 		println(" --list-accounts       List all existing accounts ")
 		println(" --limit-messages <x>  Downloads at most the most recent <x> messages.")
 		println(" --target <x>          Target directory for the files.")
+		println(" --db <path>           Path to a specific SQLite database file (runs in offline mode).")
 		println(" --export <format>     Export the database. Valid formats are:")
 		println("                html - Creates HTML files.")
 		println("                csv  - Creates daily CSV files for the last 7 days. Set max_file_age to change the number of days.")
+		println(" --dialog <x>          Filter export to a specific dialog/user/chat (by ID, @username, or phone).")
 		println(" --license             Displays the license of this program.")
 		println(" --daemon              Keep running after the backup and automatically save new messages.")
 		println(" --anonymize           (Try to) Remove all sensitive information from output. Useful for requesting support.")
 		println(" --stats               Print some usage statistics.")
 		println(" --list-channels       Lists all channels together with their ID")
+		println(" --offline             Work offline without connecting to Telegram (for export/stats).")
+		println(" --user-id <x>         Specify account owner user ID for offline export.")
 	}
 
 	companion object {

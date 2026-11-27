@@ -48,7 +48,7 @@ import com.github.salomonbrys.kotson.*
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 
-class CSVLinkExporter(val db: Database, val file_base: String, val settings: Settings) {
+class CSVLinkExporter(val db: Database, val file_base: String, val settings: Settings, val filterId: Int? = null) {
 	val logger = LoggerFactory.getLogger(CSVLinkExporter::class.java)
 	val mustache = DefaultMustacheFactory().compile("templates/csv/links.csv")
 	val dialogs = db.getListOfDialogsForExport()
@@ -73,7 +73,8 @@ class CSVLinkExporter(val db: Database, val file_base: String, val settings: Set
 
 				val start = day.toEpochSecond(timezone.rules.getOffset(day))
 				val end = start + 24 * 60 * 60
-				val filename = base + "links.${day.format(DateTimeFormatter.ISO_LOCAL_DATE)}.csv"
+				val suffix = if (filterId != null) ".${filterId}" else ""
+				val filename = base + "links.${day.format(DateTimeFormatter.ISO_LOCAL_DATE)}${suffix}.csv"
 				if (!File(file_base + filename).exists()) {
 					logger.debug("Range: {} to {}", start, end)
 					println("Processing messages for ${day}...")
@@ -82,7 +83,8 @@ class CSVLinkExporter(val db: Database, val file_base: String, val settings: Set
 			}
 		} else {
 			println("Processing all messages...")
-			exportToFile(0, Long.MAX_VALUE, base + "links.all.csv")
+			val suffix = if (filterId != null) ".${filterId}" else ""
+			exportToFile(0, Long.MAX_VALUE, base + "links.all${suffix}.csv")
 		}
 	}
 
@@ -92,7 +94,7 @@ class CSVLinkExporter(val db: Database, val file_base: String, val settings: Set
 		val list = mutableListOf<Map<String, String?>>()
 		val parser = JsonParser()
 		//logger.debug("Got {} messages", messages.size)
-		db.getMessagesForCSVExport(start, end) {data: HashMap<String, Any> ->
+		db.getMessagesForCSVExport(start, end, filterId) {data: HashMap<String, Any> ->
 			//val msg: TLMessage = data.get("message_object") as TLMessage
 			val json = parser.parse(data.get("json") as String).obj
 			if (!json.contains("entities")) return@getMessagesForCSVExport

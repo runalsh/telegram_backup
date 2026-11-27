@@ -49,7 +49,7 @@ import com.github.salomonbrys.kotson.*
 import de.fabianonline.telegram_backup.mediafilemanager.AbstractMediaFileManager
 import de.fabianonline.telegram_backup.mediafilemanager.FileManagerFactory
 
-class Database constructor(val file_base: String, val user_manager: UserManager) {
+class Database constructor(val file_base: String, var user_manager: IUserManager? = null, val db_file: String? = null) {
 	val conn: Connection
 	val stmt: Statement
 	val logger = LoggerFactory.getLogger(Database::class.java)
@@ -62,7 +62,7 @@ class Database constructor(val file_base: String, val user_manager: UserManager)
 			throw RuntimeException("Could not load jdbc-sqlite class.")
 		}
 
-		val path = "jdbc:sqlite:${file_base}${Config.FILE_NAME_DB}"
+		val path = if (db_file != null) "jdbc:sqlite:${db_file}" else "jdbc:sqlite:${file_base}${Config.FILE_NAME_DB}"
 
 		try {
 			conn = DriverManager.getConnection(path)!!
@@ -132,7 +132,7 @@ class Database constructor(val file_base: String, val user_manager: UserManager)
 
 	}
 
-	fun getMessagesFromUserCount() = queryInt("SELECT COUNT(*) FROM messages WHERE sender_id=" + user_manager.id)
+	fun getMessagesFromUserCount() = queryInt("SELECT COUNT(*) FROM messages WHERE sender_id=" + (user_manager?.id ?: 0))
 
 	fun getMessageTypesWithCount(): HashMap<String, Int> = getMessageTypesWithCount(GlobalChat())
 
@@ -205,7 +205,7 @@ class Database constructor(val file_base: String, val user_manager: UserManager)
 		val filename = String.format(Config.FILE_NAME_DB_BACKUP, currentVersion)
 		System.out.println("  Creating a backup of your database as " + filename)
 		try {
-			val src = file_base + Config.FILE_NAME_DB
+			val src = db_file ?: (file_base + Config.FILE_NAME_DB)
 			val dst = file_base + filename
 			logger.debug("Copying {} to {}", src.anonymize(), dst.anonymize())
 			Files.copy(
@@ -288,7 +288,7 @@ class Database constructor(val file_base: String, val user_manager: UserManager)
 					ps.setInt(4, peer.getChatId())
 				} else if (peer is TLPeerUser) {
 					var id = peer.getUserId()
-					if (id == user_manager.id) {
+					if (id == user_manager?.id) {
 						id = msg.getFromId()
 					}
 					ps.setString(3, "dialog")
@@ -357,7 +357,7 @@ class Database constructor(val file_base: String, val user_manager: UserManager)
 					ps.setInt(4, peer.getChatId())
 				} else if (peer is TLPeerUser) {
 					var id = peer.getUserId()
-					if (id == user_manager.id) {
+					if (id == user_manager?.id) {
 						id = msg.getFromId()
 					}
 					ps.setString(3, "dialog")
@@ -624,13 +624,16 @@ class Database constructor(val file_base: String, val user_manager: UserManager)
 		return result
 	}
 	
-	fun getMessagesForCSVExport(start: Long, end: Long, method: (HashMap<String, Any>) -> Unit) {
+	fun getMessagesForCSVExport(start: Long, end: Long, targetId: Int? = null, method: (HashMap<String, Any>) -> Unit) {
 		var query = "SELECT text, time*1000, users.first_name as user_first_name, users.last_name as user_last_name, " +
 			"users.username as user_username, messages.json, source_type, source_id, text " +
 			"FROM messages " +
 			"LEFT JOIN users ON users.id=messages.sender_id " +
-			"WHERE time>=${start} AND time<${end} AND messages.api_layer=${Kotlogram.API_LAYER} " +
-			"ORDER BY messages.time"
+			"WHERE time>=${start} AND time<${end} AND messages.api_layer=${Kotlogram.API_LAYER} "
+		if (targetId != null) {
+			query += "AND source_id=${targetId} "
+		}
+		query += "ORDER BY messages.time"
 		val rs = stmt.executeQuery(query)
 		while (rs.next()) {
 			val map = HashMap<String, Any>()
@@ -691,7 +694,7 @@ class Database constructor(val file_base: String, val user_manager: UserManager)
 			if (rs.getString("media_type") != null) {
 				h.put("media_" + rs.getString("media_type"), true)
 			}
-			h.put("from_me", rs.getInt("user_id") == user_manager.id)
+			h.put("from_me", rs.getInt("user_id") == (user_manager?.id ?: 0))
 			h.put("is_new_date", !date.equals(old_date))
 			h.put("odd_even", if (count % 2 == 0) "even" else "odd")
 			h.put("same_user", old_user != 0 && rs.getInt("user_id") == old_user)
@@ -728,12 +731,139 @@ class Database constructor(val file_base: String, val user_manager: UserManager)
 		override val type = "chat"
 	}
 
+	fun detectOwnerUser(phone_number: String?, explicitUserId: Int? = null): OfflineUserManager {
+		var detectedId: Int? = explicitUserId
+
+		// 1. If explicit ID is provided, use it
+		if (detectedId == null || detectedId == 0) {
+			// 2. Try to find user from messages in dialogs where sender_id != source_id
+			try {
+				val rs = executeQuery(
+					"SELECT sender_id, COUNT(*) as c FROM messages " +
+					"WHERE source_type = 'dialog' AND sender_id IS NOT NULL AND source_id IS NOT NULL AND sender_id != source_id " +
+					"GROUP BY sender_id ORDER BY c DESC LIMIT 1"
+				)
+				if (rs.next()) {
+					detectedId = rs.getInt(1)
+				}
+				rs.close()
+			} catch (e: Exception) {
+				logger.debug("Could not detect user ID from dialogs: {}", e)
+			}
+		}
+
+		// 3. If still not found, try to find user by phone in users table
+		if (detectedId == null && !phone_number.isNullOrEmpty()) {
+			val cleanPhone = phone_number.removePrefix("+")
+			try {
+				val rs = executeQuery("SELECT id FROM users WHERE phone = '${cleanPhone}' OR phone = '+${cleanPhone}' LIMIT 1")
+				if (rs.next()) {
+					detectedId = rs.getInt(1)
+				}
+				rs.close()
+			} catch (e: Exception) {
+				logger.debug("Could not detect user ID from phone: {}", e)
+			}
+		}
+
+		val finalId = detectedId ?: 0
+		var firstName: String? = null
+		var lastName: String? = null
+		var username: String? = null
+		var phone: String = phone_number ?: ""
+
+		if (finalId != 0) {
+			try {
+				val rs = executeQuery("SELECT first_name, last_name, username, phone FROM users WHERE id = $finalId LIMIT 1")
+				if (rs.next()) {
+					firstName = rs.getString("first_name")
+					lastName = rs.getString("last_name")
+					username = rs.getString("username")
+					val p = rs.getString("phone")
+					if (!p.isNullOrEmpty()) {
+						phone = if (p.startsWith("+")) p else "+$p"
+					}
+				}
+				rs.close()
+			} catch (e: Exception) {
+				logger.debug("Could not fetch user details for $finalId: {}", e)
+			}
+		}
+
+		val offlineUser = OfflineUserManager(finalId, phone, firstName, lastName, username)
+		this.user_manager = offlineUser
+		return offlineUser
+	}
+
+	fun resolveDialogTarget(target: String): Int? {
+		val cleanTarget = target.trim().removePrefix("@")
+		val asInt = cleanTarget.toIntOrNull()
+		if (asInt != null) {
+			return asInt
+		}
+
+		// Try by username in users table
+		try {
+			val rs = executeQuery("SELECT id FROM users WHERE LOWER(username) = LOWER('${cleanTarget}') LIMIT 1")
+			if (rs.next()) {
+				val id = rs.getInt(1)
+				rs.close()
+				return id
+			}
+			rs.close()
+		} catch (e: Exception) {
+			logger.debug("Error querying user by username: {}", e)
+		}
+
+		// Try by phone in users table
+		val cleanPhone = cleanTarget.removePrefix("+")
+		try {
+			val rs = executeQuery("SELECT id FROM users WHERE phone = '${cleanPhone}' OR phone = '+${cleanPhone}' LIMIT 1")
+			if (rs.next()) {
+				val id = rs.getInt(1)
+				rs.close()
+				return id
+			}
+			rs.close()
+		} catch (e: Exception) {
+			logger.debug("Error querying user by phone: {}", e)
+		}
+
+		// Try by chat name in chats table
+		try {
+			val rs = executeQuery("SELECT id FROM chats WHERE LOWER(name) = LOWER('${cleanTarget}') LIMIT 1")
+			if (rs.next()) {
+				val id = rs.getInt(1)
+				rs.close()
+				return id
+			}
+			rs.close()
+		} catch (e: Exception) {
+			logger.debug("Error querying chat by name: {}", e)
+		}
+
+		// Try by user first_name / last_name
+		try {
+			val rs = executeQuery("SELECT id FROM users WHERE LOWER(first_name) = LOWER('${cleanTarget}') OR LOWER(first_name || ' ' || last_name) = LOWER('${cleanTarget}') LIMIT 1")
+			if (rs.next()) {
+				val id = rs.getInt(1)
+				rs.close()
+				return id
+			}
+			rs.close()
+		} catch (e: Exception) {
+			logger.debug("Error querying user by name: {}", e)
+		}
+
+		return null
+	}
+
 	inner class User(id: Int, first_name: String?, last_name: String?) {
 		var name: String
 		var isMe: Boolean = false
 
 		init {
-			isMe = id == user_manager.id
+			isMe = id == (user_manager?.id ?: 0)
 			val s = StringBuilder()
 			if (first_name != null) s.append(first_name + " ")
 			if (last_name != null) s.append(last_name)

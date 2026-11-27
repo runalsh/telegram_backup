@@ -37,7 +37,7 @@ import de.fabianonline.telegram_backup.*
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 
-class HTMLExporter(val db: Database, val user: UserManager, val settings: Settings, val file_base: String) {
+class HTMLExporter(val db: Database, val user: IUserManager, val settings: Settings, val file_base: String, val filterId: Int? = null) {
 	@Throws(IOException::class)
 	fun export() {
 		try {
@@ -50,11 +50,19 @@ class HTMLExporter(val db: Database, val user: UserManager, val settings: Settin
 			File(base + "dialogs").mkdirs()
 
 			logger.debug("Fetching dialogs")
-			val dialogs = db.getListOfDialogsForExport()
+			var dialogs: List<Database.Dialog> = db.getListOfDialogsForExport()
 			logger.trace("Got {} dialogs", dialogs.size)
 			logger.debug("Fetching chats")
-			val chats = db.getListOfChatsForExport()
+			var chats: List<Database.Chat> = db.getListOfChatsForExport()
 			logger.trace("Got {} chats", chats.size)
+
+			if (filterId != null) {
+				dialogs = dialogs.filter { it.id == filterId }
+				chats = chats.filter { it.id == filterId }
+				if (dialogs.isEmpty() && chats.isEmpty()) {
+					println("Warning: No dialog or chat found in backup with ID $filterId.")
+				}
+			}
 
 			println("Generating index.html...")
 			val scope = HashMap<String, Any>()
@@ -124,6 +132,15 @@ class HTMLExporter(val db: Database, val user: UserManager, val settings: Settin
 			val dest = File(base + "style.css")
 			FileUtils.copyURLToFile(cssFile, dest)
 			println("Finished.")
+			if (filterId != null) {
+				if (dialogs.isNotEmpty()) {
+					println("Direct link to dialog:")
+					println("file://${base}dialogs/user_${filterId}.html")
+				} else if (chats.isNotEmpty()) {
+					println("Direct link to chat:")
+					println("file://${base}dialogs/chat_${filterId}.html")
+				}
+			}
 			println("Open the following link in your browser to view the export:")
 			println("file://${base}index.html")
 		} catch (e: IOException) {

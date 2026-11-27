@@ -34,13 +34,22 @@ import java.io.File
 import org.slf4j.LoggerFactory
 import org.slf4j.Logger
 
-class UserManager(val client: TelegramClient) {
+interface IUserManager {
+	val id: Int
+	val phone: String
+	val userString: String
+		get() = toString()
+}
+
+class UserManager(val client: TelegramClient) : IUserManager {
 	val tl_user: TLUser
 	val logger = LoggerFactory.getLogger(UserManager::class.java)
-	val phone: String
+	override val phone: String
 		get() = "+" + tl_user.getPhone()
-	val id: Int
+	override val id: Int
 		get() = tl_user.getId()
+	override val userString: String
+		get() = toString()
 	
 	init {
 		logger.debug("Calling getFullUser")
@@ -62,6 +71,32 @@ class UserManager(val client: TelegramClient) {
 		}
 		return sb.toString()
 	}
-	
-	
+}
+
+class OfflineUserManager(
+	override val id: Int,
+	override val phone: String,
+	val firstName: String?,
+	val lastName: String?,
+	val username: String?
+) : IUserManager {
+	override val userString: String
+		get() = toString()
+
+	override fun toString(): String {
+		val sb = StringBuilder()
+		if (!firstName.isNullOrEmpty()) sb.append(firstName)
+		if (!lastName.isNullOrEmpty()) {
+			if (sb.isNotEmpty()) sb.append(" ")
+			sb.append(lastName)
+		}
+		if (!username.isNullOrEmpty()) {
+			if (sb.isNotEmpty()) sb.append(" ")
+			sb.append("(@$username)")
+		}
+		if (sb.isEmpty()) {
+			if (phone.isNotEmpty()) sb.append(phone) else sb.append("User $id")
+		}
+		return sb.toString()
+	}
 }
